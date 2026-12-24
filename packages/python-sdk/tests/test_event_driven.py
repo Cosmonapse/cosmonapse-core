@@ -268,10 +268,8 @@ def test_pathway_scope_terminal_drops_agent_output():
     won't auto-close  -  the orchestrator stays subscribed for the real
     terminal events.
 
-    finalize=False here: scope="terminal" now defaults to terminal-handler
-    finalize (the worker promotes AGENT_OUTPUT to FINAL), which is covered
-    by tests/test_finalize.py. This test pins the *filter* semantics, so
-    promotion is explicitly disabled to keep the trace FINAL-free.
+    ``scope`` and ``finalize`` are independent: promotion is explicitly
+    disabled here to keep the trace FINAL-free and pin the filter semantics.
     """
     async def run():
         s = await _make_synapse()
@@ -412,8 +410,9 @@ def test_worker_role_allows_nontask_emit_helpers():
                     trace_id=tid, parent_id=pid, result={},
                 )
                 assert f.type is SignalType.FINAL
+                error_tid = "trc_" + "1" * 26
                 e = await worker.emit_error(
-                    trace_id=tid, parent_id=pid, code="X", message="x",
+                    trace_id=error_tid, parent_id=pid, code="X", message="x",
                 )
                 assert e.type is SignalType.ERROR
                 p = await worker.emit_plan(

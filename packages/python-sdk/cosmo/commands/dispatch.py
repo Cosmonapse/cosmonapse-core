@@ -57,12 +57,14 @@ from cosmonapse import Dendrite, SignalType, connect_synapse
 @click.option("--scope", default="terminal", show_default=True,
               type=click.Choice(["all", "terminal"]),
               help="Pathway scope while waiting.")
+@click.option("--finalize/--no-finalize", default=True, show_default=True,
+              help="Terminal-handler finalize for direct request/reply dispatch.")
 @click.option("--json", "output_json", is_flag=True, default=False,
               help="Print the raw reply Signal as JSON (machine-readable).")
 def dispatch(url: str, namespace: str, neuron: str | None,
              capabilities: str | None, input_json: str, offer: bool,
              deadline_ms: int, select: str, wait: bool, timeout_s: float,
-             scope: str, output_json: bool) -> None:
+             scope: str, finalize: bool, output_json: bool) -> None:
     """Dispatch a TASK and print the reply."""
     try:
         input_data = json.loads(input_json)
@@ -80,7 +82,7 @@ def dispatch(url: str, namespace: str, neuron: str | None,
     try:
         asyncio.run(_run_dispatch(
             url, namespace, neuron, caps, input_data, offer,
-            deadline_ms, select, wait, timeout_s, scope, output_json,
+            deadline_ms, select, wait, timeout_s, scope, finalize, output_json,
         ))
     except KeyboardInterrupt:
         raise SystemExit(130)
@@ -88,7 +90,7 @@ def dispatch(url: str, namespace: str, neuron: str | None,
 
 async def _run_dispatch(url, namespace, neuron, caps, input_data, offer,
                         deadline_ms, select, wait, timeout_s, scope,
-                        output_json) -> None:
+                        finalize, output_json) -> None:
     synapse = await connect_synapse(url)
     orch = Dendrite(synapse=synapse, namespace=namespace,
                     dendrite_id="cosmo-cli", heartbeat_s=0)
@@ -98,6 +100,7 @@ async def _run_dispatch(url, namespace, neuron, caps, input_data, offer,
                 pathway = await orch.dispatch_offer(
                     input=input_data, capabilities=caps,
                     deadline_ms=deadline_ms, select=select, scope=scope,
+                    finalize=finalize,
                 )
                 if not wait:
                     await pathway.close()
@@ -108,7 +111,7 @@ async def _run_dispatch(url, namespace, neuron, caps, input_data, offer,
             elif wait:
                 sig = await orch.dispatch_and_wait(
                     neuron=neuron, input=input_data, capabilities=caps,
-                    scope=scope, timeout_s=timeout_s,
+                    scope=scope, finalize=finalize, timeout_s=timeout_s,
                 )
             else:
                 sig = await orch.dispatch_task(

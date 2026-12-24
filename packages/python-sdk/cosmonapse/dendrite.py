@@ -214,6 +214,10 @@ class Dendrite(LifecycleHooks):
         self._inbound_subs: dict[SignalType, Subscription] = {}
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._running = False
+        # First terminal signal wins per trace on this Dendrite. This prevents
+        # accidental duplicate emits (for example, promotion plus an
+        # orchestrator emit) and makes terminal ownership visible locally.
+        self._terminal_signals: dict[str, Signal] = {}
 
         # Open Pathways keyed by trace_id. Populated by dispatch() and
         # observe_pathway(); evicted on Pathway.close() via _on_pathway_close.
@@ -1610,21 +1614,19 @@ class Dendrite(LifecycleHooks):
         where intermediate orchestration is handled by other Dendrites and the
         Cortex only wakes for terminal events or a needed decision.
 
-        ``finalize`` controls terminal-handler finalization: a tagged TASK
-        makes the worker Dendrite that ran the Axon promote a successful
-        AGENT_OUTPUT by also emitting FINAL on the trace. Default
-        (``None``) resolves to True exactly when ``scope="terminal"``  -
-        a default Axon never emits FINAL itself, so a terminal-scoped
-        Pathway would otherwise never resolve against stock workers. Pass
-        ``finalize=False`` to opt out (e.g. another peer owns FINAL), or
-        ``finalize=True`` to get a FINAL even on an all-scope dispatch.
+        ``finalize`` explicitly controls terminal-handler finalization:
+        a tagged TASK makes the worker Dendrite that ran the Axon promote
+        a successful AGENT_OUTPUT by also emitting FINAL on the trace.
+        ``scope`` only controls which Signals the Pathway receives.
+        ``finalize=None`` is treated as False; pass ``finalize=True`` for
+        single-step/request-reply dispatch, and ``finalize=False`` when an
+        orchestrator or peer owns workflow completion.
 
         The Pathway auto-closes on the first FINAL or ERROR Signal;
         :meth:`stop` closes any still-open Pathways.
         """
         self._require_orchestrator("dispatch")
-        if finalize is None:
-            finalize = scope == "terminal"
+        finalize = bool(finalize)
         tid = trace_id or new_trace_id()
         parent_id = self._inherit_parent(parent_id)
 
@@ -1890,10 +1892,10 @@ class Dendrite(LifecycleHooks):
         * ``"highest_confidence"``  -  bidder with the largest
           ``confidence`` wins.
 
-        ``finalize`` follows the same terminal-handler-finalize rule as
-        :meth:`dispatch` (default: True when ``scope="terminal"``); the
-        tag rides the TASK_AWARDED into the TASK the winner's Dendrite
-        synthesises.
+        ``finalize`` follows the same explicit terminal-handler-finalize rule
+        as :meth:`dispatch` (``None`` and ``False`` mean workflow-owned
+        finalization; use ``True`` for a direct single-step reply). The tag
+        rides the TASK_AWARDED into the TASK the winner's Dendrite synthesises.
 
         Raises ``TimeoutError`` if no BID arrives within ``deadline_ms``.
         Only orchestrator-role Dendrites may call this.
@@ -1905,8 +1907,7 @@ class Dendrite(LifecycleHooks):
                 f"'highest_confidence', got {select!r}"
             )
 
-        if finalize is None:
-            finalize = scope == "terminal"
+        finalize = bool(finalize)
         tid = trace_id or new_trace_id()
         parent_id = self._inherit_parent(parent_id)
         await self._ensure_pathway_subs()
@@ -2169,19 +2170,25 @@ class Dendrite(LifecycleHooks):
         """``neuron=`` attributes the FINAL to the producing Neuron instead
         of this Dendrite - the attribution terminal-handler promotion uses,
         so observers keep the lineage TASK -> AGENT_OUTPUT -> FINAL."""
+        existing = self._terminal_signals.get(trace_id)
+        if existing is not None:
+            return existing
         sig = final_signal(trace_id=trace_id, parent_id=parent_id,
                            directed=Directed(id=neuron or self.dendrite_id), result=result, meta=meta)
         await self.emit(sig)
-        return sig
+        return self._terminal_signals.get(trace_id, sig)
 
     async def emit_error(self, *, trace_id: str, parent_id: str, code: str, message: str,
                          recoverable: bool = False, neuron: str | None = None,
                          meta: dict[str, Any] | None = None) -> Signal:
+        existing = self._terminal_signals.get(trace_id)
+        if existing is not None:
+            return existing
         sig = error_signal(trace_id=trace_id, parent_id=parent_id,
                            directed=Directed(id=neuron or self.dendrite_id), code=code, message=message,
                            recoverable=recoverable, meta=meta)
         await self.emit(sig)
-        return sig
+        return self._terminal_signals.get(trace_id, sig)
 
     # -- Cognition emit helpers ------------------------------------------
 
@@ -2648,7 +2655,17 @@ class Dendrite(LifecycleHooks):
                 f"only synapse-side types (SYNAPSE_TYPES) may be emitted "
                 f"this way. {signal.type.value} is an Axon-owned type."
             )
-        await self._publish(signal)
+        if signal.type in (SignalType.FINAL, SignalType.ERROR):
+            existing = self._terminal_signals.get(signal.trace_id)
+            if existing is not None:
+                return
+            self._terminal_signals[signal.trace_id] = signal
+        try:
+            await self._publish(signal)
+        except Exception:
+            if signal.type in (SignalType.FINAL, SignalType.ERROR):
+                self._terminal_signals.pop(signal.trace_id, None)
+            raise
 
     async def _publish(self, signal: Signal) -> None:
         # BOTH modes count on the way out, which is what makes the limit
@@ -2879,10 +2896,10 @@ class Dendrite(LifecycleHooks):
         await self._publish(reply)
 
         # Terminal-handler finalize: when the dispatching side tagged the
-        # TASK (payload.finalize  -  set automatically by
-        # dispatch(scope="terminal")), promote a successful AGENT_OUTPUT by
-        # also emitting FINAL so terminal-scoped Pathways resolve against
-        # default workers. Only AGENT_OUTPUT is promoted: CLARIFICATION /
+        # TASK (payload.finalize  -  set explicitly by finalize=True),
+        # promote a successful AGENT_OUTPUT by also emitting FINAL so
+        # terminal-scoped Pathways can resolve against default workers.
+        # Only AGENT_OUTPUT is promoted: CLARIFICATION /
         # PERMISSION pause the workflow awaiting a decision, and ERROR is
         # already terminal. The FINAL is parented to the AGENT_OUTPUT and
         # attributed to the producing Neuron so observers keep the lineage
@@ -2890,15 +2907,19 @@ class Dendrite(LifecycleHooks):
         if (
             reply.type is SignalType.AGENT_OUTPUT
             and task.payload.get("finalize")
+            and self._terminal_signals.get(reply.trace_id) is None
         ):
+            promoted = final_signal(
+                trace_id=reply.trace_id,
+                parent_id=reply.id,
+                directed=Directed(id=target),
+                result=reply.payload.get("output", {}),
+            )
+            self._terminal_signals[reply.trace_id] = promoted
             try:
-                await self._publish(final_signal(
-                    trace_id=reply.trace_id,
-                    parent_id=reply.id,
-                    directed=Directed(id=target),
-                    result=reply.payload.get("output", {}),
-                ))
+                await self._publish(promoted)
             except Exception as exc:
+                self._terminal_signals.pop(reply.trace_id, None)
                 logger.exception(
                     "Dendrite: terminal-handler FINAL publish failed "
                     "for %s: %s", target, exc,
@@ -3370,6 +3391,7 @@ class Dendrite(LifecycleHooks):
         # so awaiters in Neurons / orchestrators wake up (EngramCancelled)
         # instead of hanging on a deadline.
         if signal.type in (SignalType.FINAL, SignalType.ERROR) and signal.trace_id:
+            self._terminal_signals.setdefault(signal.trace_id, signal)
             try:
                 await self._cancel_op_pathways(signal.trace_id)
             except Exception as exc:

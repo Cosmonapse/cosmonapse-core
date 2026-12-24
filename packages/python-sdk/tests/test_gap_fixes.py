@@ -77,7 +77,7 @@ def test_on_final_and_generic_on_signal_fire():
             async with worker, orch:
                 await orch.dispatch_and_wait(
                     neuron="e", input={"text": "x"},
-                    scope="terminal", timeout_s=2.0,
+                    scope="terminal", finalize=True, timeout_s=2.0,
                 )
                 await asyncio.sleep(0.05)
                 assert len(named) == 1 and named[0].type is SignalType.FINAL
@@ -334,7 +334,7 @@ def test_stock_worker_auto_bids_on_offer():
             async with worker, orch:
                 pw = await orch.dispatch_offer(
                     input={"text": "auto"}, capabilities=["echo"],
-                    deadline_ms=300, scope="terminal",
+                    deadline_ms=300, scope="terminal", finalize=True,
                 )
                 fin = await pw.wait(timeout_s=2.0)
                 assert fin.type is SignalType.FINAL

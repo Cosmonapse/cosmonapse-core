@@ -271,6 +271,12 @@ for a conclusion or a blocked decision. Pathways auto-close on FINAL or ERROR.
 `observe_pathway(trace_id)` opens a Pathway in observer role for a trace another
 peer started. See the `04-pathway` example.
 
+`scope` and `finalize` are separate choices. `"terminal"` only filters delivered
+Signals; it does not imply that the worker owns workflow completion. Use
+`finalize=True` for direct single-step/request-reply dispatches. For
+multi-step workflows, keep `finalize=False` (the default) and let the
+orchestrator emit exactly one `FINAL` after the workflow completes.
+
 ---
 
 ## Engram (shared memory)

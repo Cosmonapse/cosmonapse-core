@@ -224,7 +224,7 @@ Assigns a unit of work to a Neuron. Produced by an orchestrating Dendrite (or an
 | `input`        | yes      | Arbitrary JSON. The Neuron receives this. |
 | `context_ref`  | no       | URI of an existing context: `ctx://<kind>/<id>[@<version>]`. |
 | `capabilities` | no       | Capability hints copied through for capability-routed dispatch. |
-| `finalize`     | no       | Boolean (default false). Terminal-handler finalize: the worker Dendrite that runs the addressed/routed Axon promotes a successful `AGENT_OUTPUT` by also emitting `FINAL` on the trace (parented to the `AGENT_OUTPUT`, attributed to the producing Neuron). Set automatically by `dispatch(scope="terminal")`. Only `AGENT_OUTPUT` is promoted: `CLARIFICATION`/`PERMISSION` pause the workflow and `ERROR` is already terminal. Dispatchers that orchestrate multi-step work leave this unset and emit `FINAL` themselves. |
+| `finalize`     | no       | Boolean (default false). Terminal-handler finalize: the worker Dendrite that runs the addressed/routed Axon promotes a successful `AGENT_OUTPUT` by also emitting `FINAL` on the trace (parented to the `AGENT_OUTPUT`, attributed to the producing Neuron). This tag is independent of `scope`: `scope="terminal"` only filters delivered Signals and does not set finalization. Set `finalize=true` explicitly for direct single-step/request-reply dispatches; dispatchers that orchestrate multi-step work leave it false and emit `FINAL` themselves. Only `AGENT_OUTPUT` is promoted: `CLARIFICATION`/`PERMISSION` pause the workflow and `ERROR` is already terminal. |
 
 The Dendrite uses the `directed` field to route the TASK to the matching attached Axon (`directed.id`, then `directed.type`, then `directed.capabilities`).
 
@@ -356,7 +356,7 @@ Awards a `TASK_OFFER` to one bidder. The winning Axon's Dendrite treats this exa
 | `input`       | yes      | The work payload (same shape the winner would have received as a `TASK`). |
 | `winning_bid` | no       | The accepted bid, echoed for observability. |
 | `context_ref` | no       | Context URI for the awarded work. |
-| `finalize`    | no       | Terminal-handler-finalize tag propagated from the offering dispatcher (`dispatch_offer(scope="terminal")`); the winner's Dendrite copies it into the TASK it synthesises so the awarded work finalizes exactly like an addressed `TASK` with `payload.finalize` set. |
+| `finalize`    | no       | Terminal-handler-finalize tag propagated from the offering dispatcher (`dispatch_offer(..., finalize=True)`); the winner's Dendrite copies it into the TASK it synthesises so the awarded work finalizes exactly like an addressed `TASK` with `payload.finalize` set. |
 
 #### `TASK_DECLINED`
 

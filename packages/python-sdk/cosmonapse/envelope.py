@@ -371,10 +371,9 @@ def task_signal(
     """[C] Dispatch work. ``finalize=True`` tags the TASK as
     terminal-handler-finalized: the worker Dendrite that runs the addressed
     (or capability-routed) Axon promotes a successful AGENT_OUTPUT reply by
-    also emitting FINAL on the trace. Set automatically by
-    ``Dendrite.dispatch(scope="terminal")`` so terminal-scoped Pathways
-    resolve against default workers; leave False (default) when the
-    dispatcher orchestrates multi-step work and owns FINAL itself."""
+    also emitting FINAL on the trace. This is independent of Pathway scope:
+    ``scope="terminal"`` only filters delivery. Leave False (default) when
+    the dispatcher orchestrates multi-step work and owns FINAL itself."""
     payload: dict[str, Any] = {"input": input}
     if context_ref:
         payload["context_ref"] = context_ref
