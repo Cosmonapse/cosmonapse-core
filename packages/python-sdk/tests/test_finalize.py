@@ -64,7 +64,7 @@ def _pair(s, *, caps=None):
 # ---------------------------------------------------------------------------
 
 
-def test_terminal_scope_resolves_with_final_against_default_worker():
+def test_terminal_scope_resolves_with_final_against_default_worker(caplog):
     async def run():
         s = await _make_synapse()
         worker, orch = _pair(s)
@@ -82,6 +82,8 @@ def test_terminal_scope_resolves_with_final_against_default_worker():
         finally:
             await s.close()
     _run(run())
+    assert not any("selected for automatic FINAL promotion" in r.message
+                   for r in caplog.records)
 
 
 def test_final_is_parented_to_the_agent_output():
@@ -277,3 +279,50 @@ def test_dispatch_task_finalize_tags_payload():
         finally:
             await s.close()
     _run(run())
+
+
+@pytest.mark.parametrize("finalize", [None, False])
+def test_multistep_auto_finalize_warning(caplog, finalize):
+    async def run():
+        s = await _make_synapse()
+        d = Dendrite(synapse=s, namespace="t", role="orchestrator",
+                     dendrite_id="o", heartbeat_s=0)
+        finished = asyncio.Event()
+
+        async def plan(i, c):
+            return {"step": "plan only"}
+
+        async def answer(i, c):
+            return {"step": "real answer"}
+
+        d.attach_axon(Axon(neuron_id="plan", neuron_fn=plan))
+        d.attach_axon(Axon(neuron_id="answer", neuron_fn=answer))
+
+        @d.on_agent_output(neuron="plan")
+        async def next_step(sig):
+            await d.dispatch_task(neuron="answer", input={},
+                                  trace_id=sig.trace_id, parent_id=sig.id)
+
+        @d.on_agent_output(neuron="answer")
+        async def finish(sig):
+            await d.emit_final(trace_id=sig.trace_id, parent_id=sig.id,
+                               neuron="answer", result=sig.payload["output"])
+            finished.set()
+
+        try:
+            async with d:
+                sig = await d.dispatch_and_wait(
+                    neuron="plan", input={}, scope="terminal",
+                    finalize=finalize, timeout_s=2.0,
+                )
+                expected = "plan only" if finalize is None else "real answer"
+                assert sig.payload["result"] == {"step": expected}
+                await asyncio.wait_for(finished.wait(), timeout=2.0)
+        finally:
+            await s.close()
+
+    with caplog.at_level("WARNING"):
+        _run(run())
+    warnings = [r for r in caplog.records
+                if "selected for automatic FINAL promotion" in r.message]
+    assert len(warnings) == (1 if finalize is None else 0)
