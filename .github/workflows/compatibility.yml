@@ -1,0 +1,47 @@
+name: SDK compatibility
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-contracts:
+    name: Python compatibility (${{ matrix.sdk }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [released, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install released SDK
+        if: matrix.sdk == 'released'
+        run: python -m pip install -r compatibility/python/baseline.txt pytest
+      - name: Install candidate SDK
+        if: matrix.sdk == 'candidate'
+        run: python -m pip install ./packages/python-sdk pytest
+      - name: Run compatibility contracts
+        run: python -m pytest -q compatibility/python
+      - name: Run base branch contracts against candidate
+        if: matrix.sdk == 'candidate' && github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git cat-file -e "$BASE_SHA:compatibility/python/test_dispatch.py"; then
+            mkdir -p "$RUNNER_TEMP/base-contracts"
+            git archive "$BASE_SHA" compatibility/python | tar -x -C "$RUNNER_TEMP/base-contracts"
+            python -m pytest -q "$RUNNER_TEMP/base-contracts/compatibility/python"
+          else
+            echo "Initial compatibility suite introduction; base contracts not yet available."
+          fi
