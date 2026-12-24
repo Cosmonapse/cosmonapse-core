@@ -32,6 +32,7 @@ import asyncio
 import logging
 import random
 import warnings
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Self
@@ -231,6 +232,8 @@ class Dendrite(LifecycleHooks):
         # cancel exactly the work belonging to one workflow. Populated by
         # _on_task; drained when a handler finishes or is cancelled.
         self._trace_tasks: dict[str, set[asyncio.Task[Any]]] = {}
+        # Bounded diagnostic cache; value indicates whether already warned.
+        self._auto_finalized: OrderedDict[str, bool] = OrderedDict()
 
         # Attached Engrams keyed by engram_id. Routing also indexes by
         # engram_kind so RECALL/IMPRINT with engram_kind= addresses all
@@ -1524,6 +1527,15 @@ class Dendrite(LifecycleHooks):
             input=input, context_ref=context_ref,
             capabilities=capabilities, finalize=finalize, meta=meta,
         )
+        if self._auto_finalized.get(sig.trace_id) is False:
+            self._auto_finalized[sig.trace_id] = True
+            logger.warning(
+                "Dendrite: TASK dispatched on trace %s after an AGENT_OUTPUT "
+                "was selected for automatic FINAL promotion; the caller may "
+                "return before the workflow completes. Pass finalize=False "
+                "with scope=\"terminal\" for multi-step workflows.",
+                sig.trace_id,
+            )
         await self._publish_task(sig)
         return sig
 
@@ -1693,6 +1705,10 @@ class Dendrite(LifecycleHooks):
         :class:`cosmonapse.pathway.PathwayClosedError` if the Pathway
         is closed (e.g. by Dendrite shutdown) before any matching
         Signal arrives.
+
+        For multi-step workflows, pass ``finalize=False`` with
+        ``scope="terminal"``; otherwise the first successful AGENT_OUTPUT
+        is automatically promoted to FINAL. See :meth:`dispatch`.
         """
         if retry is not None:
             return await self._dispatch_with_retry(
@@ -1728,7 +1744,12 @@ class Dendrite(LifecycleHooks):
         """Dispatch and wait, retrying per ``retry`` until a non-retryable
         outcome or attempts are exhausted. Returns the resolved Signal
         (FINAL / AGENT_OUTPUT / CLARIFICATION / PERMISSION, or a final ERROR);
-        re-raises the last exception when every attempt timed out."""
+        re-raises the last exception when every attempt timed out.
+
+        For multi-step workflows, pass ``finalize=False`` with
+        ``scope="terminal"``; otherwise the first successful AGENT_OUTPUT
+        is automatically promoted to FINAL. See :meth:`dispatch`.
+        """
         return await self._dispatch_with_retry(
             retry=retry, neuron=neuron, input=input, timeout_s=timeout_s,
             trace_id=trace_id, parent_id=parent_id, context_ref=context_ref,
@@ -1848,6 +1869,10 @@ class Dendrite(LifecycleHooks):
         Works in both centralized and decentralized topologies. In
         decentralized mode set ``scope="terminal"`` so the orchestrator
         wakes only when a workflow concludes or needs a human.
+
+        For multi-step workflows, pass ``finalize=False`` with
+        ``scope="terminal"``; otherwise the first successful AGENT_OUTPUT
+        is automatically promoted to FINAL. See :meth:`dispatch`.
         """
         return await self.dispatch(
             neuron=neuron, input=input,
@@ -2876,6 +2901,12 @@ class Dendrite(LifecycleHooks):
             )
         finally:
             self._unregister_trace_task(task.trace_id, child)
+        if reply.type is SignalType.AGENT_OUTPUT and task.payload.get("finalize"):
+            # Record before publishing so output handlers can detect continuation.
+            self._auto_finalized.setdefault(reply.trace_id, False)
+            self._auto_finalized.move_to_end(reply.trace_id)
+            while len(self._auto_finalized) > 1024:
+                self._auto_finalized.popitem(last=False)
         await self._publish(reply)
 
         # Terminal-handler finalize: when the dispatching side tagged the
